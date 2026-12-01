@@ -49,6 +49,66 @@ async def environment(monkeypatch):
     return engine, factory, helper
 
 
+def test_paid_renewal_retry_keeps_server_loaded_after_quota_sync(monkeypatch):
+    from bot.services import monthly_traffic_service as monthly
+
+    async def scenario():
+        provision_key = orders.provision_key
+        engine, factory, helper = await environment(monkeypatch)
+        monkeypatch.setattr(orders, 'provision_key', provision_key)
+        try:
+            async with factory() as session:
+                key = Keys(id=10, user_tgid=123, server=1, subscription=int(time.time()) + 1000,
+                           free_key=False, paid_quota_gb=300)
+                session.add(key)
+                order = await session.get(BotPaymentOrder, 'vb2_test')
+                order.type_pay = 1
+                order.requested_key_id = key.id
+                order.months = 3
+                order.amount_kopecks = 25000
+                await session.commit()
+                await orders.credit_order(session, None, order.id, 'renewal-receipt')
+                expiry = key.subscription
+
+            panel_client = object.__new__(Vless)
+            panel_client.xui = SimpleNamespace(
+                request=AsyncMock(return_value={'success': True, 'obj': [{
+                    'email': '123.10.vl', 'uuid': 'stable-uuid', 'enable': True,
+                    'expiryTime': expiry * 1000, 'totalGB': 600 * 1073741824,
+                    'reset': 0, 'traffic': {'up': 0, 'down': 0},
+                }]}),
+                close=AsyncMock(),
+            )
+            manager = SimpleNamespace(client=panel_client, login=AsyncMock(),
+                                      get_key=AsyncMock(return_value='vless://test'),
+                                      get_all_user=AsyncMock(return_value=['client']))
+            monkeypatch.setattr(orders, 'ServerManager', lambda server: manager)
+            monkeypatch.setattr(monthly, 'ServerManager', lambda server, timeout: manager)
+
+            async def deliver(lang, key, config):
+                assert key.server_table.type_vpn == 1
+                assert key.subscription == expiry
+                assert config == 'vless://test'
+
+            helper.post_key.side_effect = deliver
+            monkeypatch.setattr(orders, 'find_receipt', AsyncMock(side_effect=AssertionError('already paid')))
+            await orders.process_payment_orders(None, factory)
+            await orders.process_payment_orders(None, factory)
+
+            async with factory() as session:
+                order = await session.get(BotPaymentOrder, 'vb2_test')
+                assert order.completed and order.fulfilled and order.user_notified, order.last_error
+                key = await session.get(Keys, 10)
+                assert key.subscription == expiry and key.paid_quota_gb == 600
+                assert await session.scalar(select(func.count(Payments.id))) == 1
+                assert (await session.get(Servers, 1)).actual_space == 1
+            helper.post_key.assert_awaited_once()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_restart_delayed_payment_panel_failure_and_duplicate_credit(monkeypatch):
     async def scenario():
         engine, factory, helper = await environment(monkeypatch)

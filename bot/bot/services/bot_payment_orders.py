@@ -204,6 +204,9 @@ async def provision_key(session, key):
         raise RuntimeError('Panel returned no configuration')
     from bot.services.monthly_traffic_service import sync_key_policy
     await sync_key_policy(session, key.id)
+    # Quota reconciliation reloads the key and expires its server relationship.
+    # Load it explicitly before accessing it or passing the key to Telegram delivery.
+    await session.refresh(key, attribute_names=['server_table'])
     if wireguard:
         key.wg_public_key = config.public_key
     person.banned = False
