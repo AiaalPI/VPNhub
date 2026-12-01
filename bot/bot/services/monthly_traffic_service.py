@@ -18,7 +18,9 @@ from bot.misc.tariffs import get_paid_data_limit_gb
 from bot.misc.VPN.ServerManager import ServerManager
 from bot.misc.VPN.Xui.Vless import Vless
 from bot.portal.models import WebAccount, WebSubscription
-from bot.services.subscription_usage_service import SubscriptionUsage, usage_from_global_clients
+from bot.services.subscription_usage_service import (
+    PanelCounterRegression, SubscriptionUsage, record_sync_failure, usage_from_global_clients,
+)
 
 log = logging.getLogger(__name__)
 GIB = 1073741824
@@ -152,7 +154,7 @@ async def reconcile_policy(session, policy_id: int, *, now=None):
         row = _row(await xui.request(method='GET', endpoint='/panel/api/clients/list'), policy.email)
         usage = usage_from_global_clients({'success': True, 'obj': [row]}, policy.email)
         if usage.upload < policy.baseline_upload or usage.download < policy.baseline_download:
-            raise ValueError('Panel counters were reset outside monthly accounting')
+            raise PanelCounterRegression('Panel counters were reset outside monthly accounting')
         if not row.get('uuid'):
             raise ValueError('Missing monthly client identity')
         if policy.web_subscription_id and row['uuid'] != target[0].client_uuid:
@@ -205,7 +207,8 @@ async def process_monthly_traffic(sessionmaker):
             try:
                 await reconcile_policy(session, policy_id)
             except Exception as exc:
-                log.warning('event=monthly_traffic_failed policy_id=%s reason=%s', policy_id, type(exc).__name__)
+                log.warning('event=monthly_traffic_failed policy_id=%s reason=%s',
+                            policy_id, record_sync_failure('monthly', exc))
 
 
 def monthly_usage(usage: SubscriptionUsage, policy) -> SubscriptionUsage:
@@ -214,7 +217,7 @@ def monthly_usage(usage: SubscriptionUsage, policy) -> SubscriptionUsage:
     if policy.baseline_upload is None or usage.total != policy.panel_limit_bytes:
         raise ValueError('Monthly allowance is not synchronized')
     if usage.upload < policy.baseline_upload or usage.download < policy.baseline_download:
-        raise ValueError('Monthly counters were reset externally')
+        raise PanelCounterRegression('Monthly counters were reset externally')
     return SubscriptionUsage(usage.upload - policy.baseline_upload,
                              usage.download - policy.baseline_download,
                              policy.quota_gb * GIB)

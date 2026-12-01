@@ -19,7 +19,9 @@ from bot.misc.VPN.Xui.CompatXUI import CompatXUI
 from bot.portal.models import (SharedSubscription, SharedSubscriptionMember, WebAccount,
                               WebOrder, WebSubscription, WebTelegramLink)
 from bot.services.monthly_traffic_service import GIB, next_month_boundary
-from bot.services.subscription_usage_service import SubscriptionUsage, usage_from_global_clients
+from bot.services.subscription_usage_service import (
+    PanelCounterRegression, SubscriptionUsage, record_sync_failure, usage_from_global_clients,
+)
 
 log = logging.getLogger(__name__)
 
@@ -229,7 +231,7 @@ def aggregate(group, rows, snapshots):
         if member.baseline_upload is None:
             raise ValueError('Shared counters not initialized')
         if usage.upload < member.baseline_upload or usage.download < member.baseline_download:
-            raise ValueError('Shared panel counters reset externally')
+            raise PanelCounterRegression('Shared panel counters reset externally')
         upload += usage.upload - member.baseline_upload
         download += usage.download - member.baseline_download
     # Client formats use total=0 for unlimited and cannot represent a depleted
@@ -285,7 +287,7 @@ async def reconcile(session, account_id, *, now=None):
                         remaining += member.original_quota
                     elif member.original_upload is not None:
                         if counter.upload < member.original_upload or counter.download < member.original_download:
-                            raise ValueError('Pre-merge panel counters reset externally')
+                            raise PanelCounterRegression('Pre-merge panel counters reset externally')
                         consumed -= member.original_upload + member.original_download
                         remaining += max(member.original_quota - consumed, 0)
                     else:
@@ -355,6 +357,7 @@ async def process_shared_subscriptions(sessionmaker, bot=None):
                 await reconcile(session, account_id)
             except Exception as exc:
                 await session.rollback()
-                log.warning('event=shared_subscription_sync_failed reason=%s', type(exc).__name__)
+                log.warning('event=shared_subscription_sync_failed reason=%s',
+                            record_sync_failure('shared', exc))
             from bot.handlers.account import try_refresh_account_message
             await try_refresh_account_message(bot, session, account_id)
