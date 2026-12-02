@@ -3,11 +3,28 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from prometheus_client import Counter
 
 from bot.misc.VPN.ServerManager import ServerManager
 from bot.misc.VPN.Xui.Vless import Vless
 
 log = logging.getLogger(__name__)
+
+SYNC_FAILURES = Counter(
+    'vpnhub_subscription_sync_failures_total',
+    'Failed subscription synchronization attempts',
+    ('scope', 'reason'),
+)
+
+
+class PanelCounterRegression(ValueError):
+    """Panel traffic fell below the saved accounting baseline."""
+
+
+def record_sync_failure(scope: str, exc: Exception) -> str:
+    reason = 'panel_counter_regression' if isinstance(exc, PanelCounterRegression) else 'other'
+    SYNC_FAILURES.labels(scope=scope, reason=reason).inc()
+    return reason if reason != 'other' else type(exc).__name__
 
 
 @dataclass(frozen=True)
