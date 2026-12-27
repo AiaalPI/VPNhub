@@ -21,3 +21,19 @@ jobs:
           docker run --rm --entrypoint python
           -v "$PWD/tests/test_ops_reporter.py:/tests/test_ops_reporter.py:ro"
           vpnhub-vpn_hub_bot -m pytest -q /tests/test_ops_reporter.py
+
+  independent-monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check pulse conditions and isolation
+        run: |
+          python3 -m pip install pytest
+          python3 -m pytest -q tests/test_kuma_pulse.py
+      - name: Test temporary Kuma stack without publishing any ports
+        run: bash scripts/test_kuma.sh

@@ -1,0 +1,39 @@
+name: Deploy independent Uptime Kuma
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kuma-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    environment: kuma-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deploy reviewed files on the dedicated host
+        shell: bash
+        env:
+          KEY: ${{ secrets.KUMA_SSH_KEY }}
+          HOST: ${{ vars.KUMA_HOST }}
+          KNOWN_HOST: ${{ vars.KUMA_KNOWN_HOST }}
+        run: |
+          set -euo pipefail
+          [[ -n "$KEY" && -n "$KNOWN_HOST" && "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]]
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$KEY" > "$dir/key"
+          printf '%s\n' "$KNOWN_HOST" > "$dir/known_hosts"
+          tar -cf - deploy.sh scripts/deploy_kuma.sh configs/kuma |
+            ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+              -o ConnectTimeout=10 -o IdentitiesOnly=yes -o BatchMode=yes -i "$dir/key" "root@$HOST" \
+              'set -eu; test -f /etc/vpnhub/kuma/owner.json; test ! -f /opt/vpnhub/bot/.env; test ! -f /etc/vpnhub/bridge.cfg; install -d -m 755 /opt/vpnhub; tar -xf - -C /opt/vpnhub; bash /opt/vpnhub/deploy.sh kuma'

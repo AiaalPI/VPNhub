@@ -1,0 +1,11 @@
+# Docker Compose 2.24.4+. Bind nothing on the Mac or CI host.
+services:
+  kuma:
+    ports: !reset []
+  ingress:
+    ports: !reset []
+    environment:
+      PUSH_SITE: http://:8080
+networks:
+  default:
+    internal: true

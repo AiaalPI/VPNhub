@@ -63,3 +63,7 @@ PY
 trap - ERR
 echo "Bridge service active; rollback files: $backup"
 echo 'A full external VPN probe is still required; TCP checks do not prove VPN access.'
+
+if [[ -f /etc/vpnhub/kuma-node.json ]]; then
+    bash scripts/install_kuma_node.sh mow2
+fi
