@@ -50,8 +50,10 @@ async function run() {
         check(/^\d+:[A-Za-z0-9_-]+$/.test(cfg.telegramToken));
         check(/^[1-9]\d+$/.test(cfg.chatId));
     }
-    stage = "wait for socket";
-    if (!socket.connected) await new Promise(resolve => socket.once("connect", resolve));
+    // Kuma awaits sendInfo after connect, before binding needSetup and login.
+    // loginRequired is emitted only after all request handlers are registered.
+    stage = "wait for loginRequired";
+    await new Promise(resolve => socket.once("loginRequired", resolve));
     socket.io.reconnection(false);
     if (await call("needSetup")) await call("setup", "owner", cfg.password);
     await call("login", { username: "owner", password: cfg.password });

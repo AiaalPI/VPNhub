@@ -11,6 +11,7 @@ const timeout = setTimeout(() => process.exit(1),45000);
 async function main() {
     assert.equal(input.telegramToken,"123456:unused-local-only");
     assert.equal(db.prepare("SELECT count(*) n FROM monitor").get().n,13);
+    await new Promise(resolve => socket.once("loginRequired", resolve));
     const login = await socket.timeout(8000).emitWithAck("login", {username:"owner",password:input.password});
     assert(login.ok);
     const token = require("node:crypto").randomBytes(16).toString("hex");
