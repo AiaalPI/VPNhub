@@ -22,14 +22,21 @@ from urllib.parse import urlsplit
 import aiohttp
 import pytz
 
+from ops_metrics import STATS, business_text, host_results, period_text, read_host
+
 TZ = pytz.timezone("Asia/Yakutsk")
 LOG = logging.getLogger("ops_reporter")
 LABELS = {
-    "readiness": "Бот / БД / NATS",
+    "readiness": "API бота / БД / NATS",
     "redis": "Redis",
-    "website": "Сайт HTTPS",
-    "subscriptions": "Сервис подписок HTTPS",
-    "accounts": "Учёт подписок в БД",
+    "website": "MOW2 → сайт HTTPS",
+    "subscriptions": "Подписки HTTPS 8443",
+    "accounts": "Ключи по сроку",
+    "origin": "HEL1",
+    "xray": "Xray / XUI",
+    "local_backup": "Дамп PostgreSQL",
+    "bridge": "MOW2 · TCP 2087",
+    "sub443": "Подписки HTTPS 443",
     "vpn_primary": "VPN 443: внешний трафик",
     "vpn_fallback": "VPN 2087: внешний трафик",
     "xui_integrity": "Согласованность БД / XUI",
@@ -38,7 +45,7 @@ LABELS = {
     "backup_offsite": "Внешний бэкап",
     "backup_restore": "Пробное восстановление",
 }
-OPTIONAL = tuple(LABELS)[5:]
+OPTIONAL = tuple(LABELS)[tuple(LABELS).index("vpn_primary"):]
 ICONS = {"ok": "✅", "fail": "❌", "unknown": "⚪"}
 
 
@@ -73,6 +80,7 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS commissioning (id INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS samples (
               at REAL NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL,
               PRIMARY KEY(at,name));
@@ -118,12 +126,12 @@ class Store:
         self.db.commit()
 
     def history(self, start, end):
-        return self.db.execute("SELECT COUNT(DISTINCT at), SUM(status='fail'), SUM(status='unknown') FROM samples WHERE at>=? AND at<=?",
+        return self.db.execute("SELECT COUNT(DISTINCT at), SUM(status='fail'), SUM(status='unknown') FROM samples WHERE at>=? AND at<?",
                                (start, end)).fetchone()
 
     def incident_summary(self, start, end):
-        opened = self.db.execute("SELECT count(DISTINCT id) FROM outbox WHERE id LIKE 'incident:%' AND expires-3600>=? AND expires-3600<=?", (start, end)).fetchone()[0]
-        recovered = self.db.execute("SELECT count(DISTINCT id) FROM outbox WHERE id LIKE 'recovered:%' AND expires-3600>=? AND expires-3600<=?", (start, end)).fetchone()[0]
+        opened = self.db.execute("SELECT count(DISTINCT id) FROM outbox WHERE id LIKE 'incident:%' AND expires-3600>=? AND expires-3600<?", (start, end)).fetchone()[0]
+        recovered = self.db.execute("SELECT count(DISTINCT id) FROM outbox WHERE id LIKE 'recovered:%' AND expires-3600>=? AND expires-3600<?", (start, end)).fetchone()[0]
         active = self.db.execute("SELECT count(*) FROM incidents WHERE opened IS NOT NULL").fetchone()[0]
         return f"Инцидентов за период: {opened}; восстановлений: {recovered}; открыто сейчас: {active}."
 
@@ -137,14 +145,21 @@ def stamp(epoch):
 
 
 def render(checks, start, slot, now, history):
-    good = all(c.status == "ok" for c in checks)
-    title = "✅ Всё проверено и работает" if good else "⚠️ Есть сбои или непроверенные компоненты"
+    failed_checks = [LABELS[c.name] for c in checks if c.status == "fail"]
+    title = ("🔴 Требуют внимания — " + ", ".join(failed_checks) if failed_checks
+             else "🟡 Часть проверок недоступна" if any(c.status == "unknown" for c in checks)
+             else "✅ Все подключённые проверки прошли")
     lines = [f"VPNHub — отчёт {stamp(slot)} (Якутск)", title,
              f"Период: {stamp(start)} — {stamp(slot)}", f"Текущий замер: {stamp(now)}", ""]
+    absent = [LABELS[c.name] for c in checks if c.detail == "проверка не подключена"]
     for c in checks:
+        if c.detail == "проверка не подключена" and len(absent) > 1:
+            continue
         lines.append(f"{ICONS[c.status]} {LABELS[c.name]}: {c.detail} [{stamp(c.checked_at)}]")
-    samples, failed, unknown = history
-    lines += ["", f"В периоде: замеров {samples}, неуспешных проверок {failed or 0}, без подтверждения {unknown or 0}.",
+    if len(absent) > 1:
+        lines.extend(["", "⚪ Нет замеров — " + ", ".join(absent)])
+    samples, failed, _ = history
+    lines += ["", f"В периоде: замеров {samples}, сбоев проверок {failed or 0}.",
               "Отсутствие замеров не означает отсутствие сбоев.",
               "HTTP-проверки выполнены с VPS; маршрут клиента они не подтверждают."]
     if now - slot > 120:
@@ -183,7 +198,7 @@ async def redis_check(now):
         return Check("redis", "fail", type(exc).__name__, now)
 
 
-async def account_check(now):
+async def account_check(now, period=None):
     """Aggregate-only SQL; explicitly read-only, no ORM startup or migrations."""
     conn = None
     try:
@@ -195,6 +210,8 @@ async def account_check(now):
             password=os.getenv("POSTGRES_PASSWORD"), database=os.getenv("POSTGRES_DB"))
         conn = await asyncpg.connect(**options, timeout=5, command_timeout=5, server_settings=settings)
         async with conn.transaction(readonly=True):
+            if period:
+                return business_text(await conn.fetchrow(STATS, *period, int(now)))
             row = await conn.fetchrow("""
                 SELECT (SELECT count(*) FROM web_telegram_links) links,
                   (SELECT count(*) FROM keys WHERE subscription > $1) tg,
@@ -202,11 +219,13 @@ async def account_check(now):
                   (SELECT count(*) FROM keys WHERE subscription > $1 AND server IS NULL) missing,
                   (SELECT count(*) FROM web_subscriptions WHERE expires_at > $1 AND provisioned_until < expires_at) pending
             """, int(now))
-        detail = f"связей {row['links']}, активных TG {row['tg']}, web {row['web']}"
+        detail = f"TG {row['tg']}, web {row['web']}"
         if row["missing"] or row["pending"]:
             return Check("accounts", "fail", detail + f"; без сервера {row['missing']}, ожидают выдачи {row['pending']}", now)
-        return Check("accounts", "ok", detail + "; E2E — отдельная проверка", now)
+        return Check("accounts", "ok", detail, now)
     except Exception as exc:
+        if period:
+            return "⚠️ Статистика пользователей и оплат недоступна (" + type(exc).__name__ + ")"
         return Check("accounts", "fail", type(exc).__name__, now)
     finally:
         if conn is not None:
@@ -226,7 +245,7 @@ def observations(directory: Path, now):
     result = []
     for name in OPTIONAL:
         path = directory / (name + ".json")
-        if not path.exists():
+        if not path.is_file():
             result.append(Check(name, "unknown", "проверка не подключена", now))
             continue
         try:
@@ -246,6 +265,17 @@ def observations(directory: Path, now):
     return result
 
 
+async def bridge_check(origin, now):
+    try:
+        host = urlsplit(https_url(origin, "")).hostname
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, 2087), timeout=5)
+        writer.close()
+        await asyncio.wait_for(writer.wait_closed(), timeout=2)
+        return Check("bridge", "ok", "порт отвечает", now)
+    except Exception as exc:
+        return Check("bridge", "fail", type(exc).__name__, now)
+
+
 async def collect(now, directory):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
         checks = await asyncio.gather(
@@ -254,8 +284,13 @@ async def collect(now, directory):
             http_check(session, "website", os.getenv("PORTAL_ORIGIN", ""), "/web/", now),
             http_check(session, "subscriptions", os.getenv("PUBLIC_SUBSCRIPTION_BASE", ""), "/healthz", now, health=True),
             account_check(now),
+            bridge_check(os.getenv("PORTAL_ORIGIN", ""), now),
+            http_check(session, "sub443", os.getenv("PUBLIC_SUBSCRIPTION_BASE", "").rstrip("/").removesuffix(":8443"),
+                       "/healthz", now, health=True),
         )
-    return list(checks) + observations(directory, now)
+    host = [Check(name, "ok" if ok else "fail", detail, at)
+            for name, ok, detail, at in host_results(now, read_host(now))]
+    return list(checks) + host + observations(directory, now)
 
 
 def send_email(subject, body, key):
@@ -279,10 +314,12 @@ def send_email(subject, body, key):
         smtp.send_message(msg)
 
 
-async def deliver(store, now):
+async def deliver(store, now, enabled=None):
     rows = store.db.execute("SELECT id,channel,subject,body FROM outbox WHERE sent=0 AND retry_at<=? AND expires>=? ORDER BY rowid LIMIT 10", (now, now)).fetchall()
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
         for key, channel, subject, body in rows:
+            if enabled is not None and channel not in enabled:
+                continue
             retry = 60
             ok = False
             try:
@@ -292,7 +329,7 @@ async def deliver(store, now):
                 else:
                     token = os.environ["TG_TOKEN"]
                     async with session.post(f"https://api.telegram.org/bot{token}/sendMessage", json={
-                        "chat_id": os.environ["ADMIN_TG_ID"], "text": body, "disable_web_page_preview": True}) as r:
+                        "chat_id": os.environ["ADMIN_TG_ID"], "text": body, "disable_web_page_preview": True}, allow_redirects=False) as r:
                         data = await r.json()
                         ok = r.status == 200 and data.get("ok") is True
                         if r.status == 429:
@@ -306,7 +343,7 @@ async def deliver(store, now):
 
 
 def channels_from_env():
-    channels = tuple(dict.fromkeys(os.getenv("OPS_REPORT_CHANNELS", "email,telegram").split(",")))
+    channels = tuple(dict.fromkeys(os.getenv("OPS_REPORT_CHANNELS", "telegram").split(",")))
     if not channels or any(c not in ("email", "telegram") for c in channels):
         raise ValueError("invalid report channels")
     needed = []
@@ -314,20 +351,64 @@ def channels_from_env():
         needed += ["OPS_REPORT_EMAIL_TO", "PORTAL_MAIL_FROM", "PORTAL_SMTP_HOST", "PORTAL_SMTP_USER", "PORTAL_SMTP_PASSWORD"]
     if "telegram" in channels:
         needed += ["ADMIN_TG_ID", "TG_TOKEN"]
+        admin = os.getenv("ADMIN_TG_ID", "")
+        if not admin.isascii() or not admin.isdigit() or int(admin) <= 0:
+            raise ValueError("private Telegram admin required")
     if any(not os.getenv(key) or "\r" in os.environ[key] or "\n" in os.environ[key] for key in needed):
         raise ValueError("report delivery configuration is incomplete")
     return channels
 
 
-async def run(preview=False):
+async def summary(checks, start, end, now, store=None):
+    stats = await account_check(now, (int(start), int(end)))
+    history = store.history(start, end) if store else (0, 0, 0)
+    body = render(checks, start, end, now, history)
+    prefix, _, detail = body.partition("\n\n")
+    if stats.startswith("⚠️"):
+        prefix = prefix.replace("✅ Все подключённые проверки прошли", "⚠️ Статистика недоступна")
+    body = "\n\n".join([prefix, stats, period_text(read_host(now), start, end), detail])
+    if store:
+        body += "\n" + store.incident_summary(start, end) + "\n" + store.delivery_summary(now)
+    return body
+
+
+async def queue_report(store, checks, now, channels):
+    start, slot = report_slot(datetime.fromtimestamp(now, TZ))
+    scheduled = now - slot.timestamp() <= 3600
+    # Send a single commissioning report on a new volume. Restarting, rebuilding
+    # or purging old deliveries must never regenerate this message.
+    first = not store.db.execute("SELECT 1 FROM commissioning").fetchone()
+    if not first and not scheduled:
+        return
+    key = f"report:{slot.isoformat()}" if scheduled else "commissioning"
+    if store.db.execute("SELECT 1 FROM outbox WHERE id=?", (key,)).fetchone():
+        return
+    left, right = (start.timestamp(), slot.timestamp()) if scheduled else (slot.timestamp(), int(now))
+    body = await summary(checks, left, right, now, store)
+    if not scheduled:
+        body = "Первый отчёт после включения\n" + body
+    with store.db:
+        store.enqueue(key, channels, "VPNHub — отчёт " + stamp(right), body, right + 3600)
+        store.db.execute("INSERT OR IGNORE INTO commissioning VALUES(1)")
+
+
+async def run(preview=False, validate=False):
     now = time.time()
     start, slot = report_slot(datetime.fromtimestamp(now, TZ))
     directory = Path(os.getenv("OPS_OBSERVATIONS_DIR", "/observations"))
     if preview:
         checks = await collect(now, directory)
-        print(render(checks, start.timestamp(), slot.timestamp(), now, (0, 0, 0)))
+        print(await summary(checks, start.timestamp(), slot.timestamp(), now))
         return
     channels = channels_from_env()
+    if validate:
+        checks = await collect(now, directory)
+        stats = await account_check(now, (int(start.timestamp()), int(slot.timestamp())))
+        failed = [c.name for c in checks if c.name not in OPTIONAL and c.status != "ok"]
+        if failed or not stats.startswith("👥"):
+            LOG.error("event=preflight_failed checks=%s stats_available=%s", failed, stats.startswith("👥"))
+            raise RuntimeError("owner report validation failed")
+        return
     state = Path(os.getenv("OPS_REPORT_STATE_DIR", "/state"))
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Only one sender may use this state volume, including manual invocations.
@@ -342,17 +423,8 @@ async def run(preview=False):
                 now = time.time()
                 checks = await collect(now, directory)
                 store.record(checks, now, channels)
-                start, slot = report_slot(datetime.fromtimestamp(now, TZ))
-                # Catch up for one hour after a restart; never flood old reports.
-                if now - slot.timestamp() <= 3600:
-                    body = render(checks, start.timestamp(), slot.timestamp(), now,
-                                  store.history(start.timestamp(), slot.timestamp()))
-                    body += "\n" + store.incident_summary(start.timestamp(), slot.timestamp())
-                    body += "\n" + store.delivery_summary(now)
-                    store.enqueue(f"report:{slot.isoformat()}", channels,
-                                  "VPNHub — отчёт " + stamp(slot.timestamp()), body, slot.timestamp()+3600)
-                    store.db.commit()
-                await deliver(store, now)
+                await queue_report(store, checks, now, channels)
+                await deliver(store, now, channels)
                 (state / "heartbeat").touch(mode=0o600)
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=60)
@@ -365,11 +437,12 @@ async def run(preview=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--preview", action="store_true", help="Collect and print; do not schedule, store, or send")
+    parser.add_argument("--validate", action="store_true", help="Check configuration and sources without sending")
     args = parser.parse_args()
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
-        asyncio.run(run(args.preview))
+        asyncio.run(run(args.preview, args.validate))
     except Exception as exc:
         LOG.error("event=reporter_stopped error_type=%s", type(exc).__name__)
         raise SystemExit(1) from None

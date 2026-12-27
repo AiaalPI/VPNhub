@@ -191,3 +191,119 @@ def test_telegram_rate_limit_delays_retry(tmp_path, monkeypatch):
     asyncio.run(r.deliver(s, 100))
     assert s.db.execute("SELECT sent,retry_at FROM outbox").fetchone() == (0, 400)
     s.db.close()
+
+
+def test_commission_once_and_unique_scheduled_reports(tmp_path, monkeypatch):
+    async def no_db(now, period):
+        return "👥 статистика"
+    monkeypatch.setattr(r, "account_check", no_db)
+    db = tmp_path / "records"
+    for hour, minute in [(11, 0), (12, 0), (21, 0), (21, 1), (22, 1)]:
+        s = r.Store(db)
+        now = r.TZ.localize(datetime(2026, 12, 27, hour, minute)).timestamp()
+        checks = [r.Check("website", "ok", "HTTP 200", now)]
+        asyncio.run(r.queue_report(s, checks, now, ("telegram",)))
+        s.db.close()
+    s = r.Store(db)
+    rows = s.db.execute("SELECT id,body FROM outbox ORDER BY rowid").fetchall()
+    assert len(rows) == 2 and rows[0][0] == "commissioning"
+    assert "27.12 07:00 — 27.12 21:00" in rows[1][1]
+    s.db.close()
+
+
+def test_daily_reports_are_private_telegram_by_default(monkeypatch):
+    import pytest
+    monkeypatch.delenv("OPS_REPORT_CHANNELS", raising=False)
+    monkeypatch.setenv("TG_TOKEN", "test-token")
+    monkeypatch.setenv("ADMIN_TG_ID", "123")
+    assert r.channels_from_env() == ("telegram",)
+    monkeypatch.setenv("ADMIN_TG_ID", "-100123")
+    with pytest.raises(ValueError):
+        r.channels_from_env()
+
+
+def test_socket_sampling_excludes_front_door_and_counts_once(tmp_path):
+    import ops_host as h
+    def line(addr, port, state, inode):
+        return f"0: {addr}:{port:04X} REMOTE {state} x x x x x {inode}"
+    path = tmp_path / 'tcp'
+    path.write_text("\n".join(["header", line("0100007F",443,"0A",1),
+        line("00000000",2087,"0A",2), line("43211234",443,"01",3),
+        line("0100007F",443,"01",4), line("00000000",2087,"01",5)]))
+    current, ready = h.sockets([path])
+    assert ready and current == {4, 5}
+    at = int(r.TZ.localize(datetime(2026,12,27,6,59,30)).timestamp())
+    state = h.advance({}, at, current, 1)
+    state = h.advance(state, at+30, {5,6}, 2)
+    state = h.advance(state, at+60, {5,6}, 2)
+    assert state["windows"][str(at+30)]["new"] == 1
+    assert state["windows"][str(at+30)]["peak"] == 2
+    assert len(state["windows"]) == 2
+
+
+def test_database_observation_is_unique_fresh_and_read_only(tmp_path):
+    import ops_host as h
+    import sqlite3
+    path = tmp_path / "panel.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE client_traffics(email TEXT, last_online INTEGER)")
+    db.executemany("INSERT INTO client_traffics VALUES (?,?)",
+                   [("one",999900),("one",999500),("old",699999),("bad",1500000)])
+    db.commit()
+    db.close()
+    assert h.traffic(path,1000) == 1
+
+
+def test_stat_formatting_and_unavailable_data(tmp_path):
+    import ops_metrics as m
+    assert m.money(102345) == "1 023,45 ₽"
+    assert m.money(0) == "0,00 ₽"
+    path = tmp_path / "health.json"
+    path.write_text('{"at":100}')
+    assert m.read_host(221, path) == {}
+    assert not any(i[1] for i in m.host_results(200,{}))
+    assert "нет замеров" in m.period_text({}, 0, 1000)
+    assert "неполный период" in m.period_text(
+        {"windows":{"0":dict(peak=3,new=1,samples=1,gaps=1)}},0,1000)
+
+
+def test_statistics_on_isolated_postgresql():
+    import os
+    import asyncpg
+    import pytest
+    import ops_metrics as m
+    if not os.getenv("OPS_TEST_DSN"):
+        pytest.skip("isolated PostgreSQL fixture not configured")
+
+    async def verify():
+        db = await asyncpg.connect(os.environ["OPS_TEST_DSN"])
+        try:
+            await db.execute("""
+            CREATE TEMP TABLE users(tgid bigint, blocked boolean, date_registered timestamp);
+            CREATE TEMP TABLE web_accounts(id text, disabled boolean, created_at bigint);
+            CREATE TEMP TABLE web_telegram_links(telegram_tgid bigint,account_id text);
+            CREATE TEMP TABLE keys(user_tgid bigint, subscription bigint);
+            CREATE TEMP TABLE web_subscriptions(account_id text, expires_at bigint);
+            CREATE TEMP TABLE bot_payment_orders(operation_id text,paid_at bigint,amount_kopecks int,fulfilled boolean);
+            CREATE TEMP TABLE web_orders(operation_id text,paid_at bigint,amount_kopecks int);
+            CREATE TEMP TABLE payments(id_payment text,status text,data timestamp,amount float);
+            INSERT INTO users VALUES (1,false,to_timestamp(1000) AT TIME ZONE 'UTC');
+            INSERT INTO web_accounts VALUES ('a',false,1200);
+            INSERT INTO web_telegram_links VALUES (1,'a');
+            INSERT INTO keys VALUES (1,9000),(1,9500);
+            INSERT INTO web_subscriptions VALUES ('a',9000);
+            INSERT INTO bot_payment_orders VALUES ('abc',1000,9900,true),('pending',NULL,25000,false);
+            INSERT INTO web_orders VALUES ('abc',1001,9900),('web',1999,25000),('tomorrow',2000,900);
+            INSERT INTO payments VALUES ('abc','paid',to_timestamp(1001) AT TIME ZONE 'UTC',99),
+             ('old','paid',to_timestamp(990) AT TIME ZONE 'UTC',5.50),
+             ('pending','pending',to_timestamp(1300) AT TIME ZONE 'UTC',990);
+            """)
+            async with db.transaction(readonly=True):
+                row = await db.fetchrow(m.STATS,1000,2000,2010)
+                assert row["bot_pay"] == row["web_pay"] == 1
+                assert row["revenue"] == 34900 and row["revenue_day"] == 35450
+                assert row["payments_day"] == 3 and row["new_web"] == 1
+                assert row["subscribed"] == 1 and row["new_tg"] == 1
+        finally:
+            await db.close()
+    asyncio.run(verify())

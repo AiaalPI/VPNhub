@@ -1,6 +1,5 @@
 import os
 import uuid
-import base64
 from contextlib import asynccontextmanager
 
 import httpx
@@ -11,6 +10,7 @@ from sqlalchemy import text
 
 from bot.database.methods.get import get_key_id
 from bot.services.clash_subscription_service import build_clash_config
+from bot.services.subscription_usage_service import SubscriptionUsage, get_subscription_usage
 from bot.services.singbox_subscription_service import build_singbox_config
 from bot.services.subscription_service import (
     parse_clean_subscription_token,
@@ -21,12 +21,13 @@ from bot.webhooks.hook_wata import wata_router
 from bot.webhooks.hook_yoomoney import yoomoney_router
 from bot.webhooks.metrics import metrics_endpoint, prometheus_middleware
 from bot.portal.routes import router as portal_router
+from bot.portal.subscriptions import router as web_subscription_router
+from bot.services.subscription_headers import subscription_profile_headers as _shared_subscription_headers
 
 log = logging.getLogger(__name__)
 
 # Paths that must not open a DB session (liveness probes, metrics scrape)
 _NO_SESSION_PATHS = frozenset({"/health", "/healthz", "/metrics"})
-_SUBSCRIPTION_PROFILE_TITLE = "☀️ KYNVPN ✅ Active"
 
 
 def _subscription_profile_headers(
@@ -35,20 +36,10 @@ def _subscription_profile_headers(
     key_id: int,
     expire_ts: int,
     content_disposition: str,
+    usage: SubscriptionUsage | None = None,
 ) -> dict[str, str]:
-    title = base64.b64encode(
-        _SUBSCRIPTION_PROFILE_TITLE.encode("utf-8")
-    ).decode("ascii")
-    return {
-        "Cache-Control": "no-store",
-        "Content-Disposition": content_disposition,
-        "profile-title": f"base64:{title}",
-        "profile-update-interval": "1",
-        "subscription-userinfo": (
-            "upload=0; download=0; total=0; "
-            f"expire={max(int(expire_ts or 0), 0)}"
-        ),
-    }
+    return _shared_subscription_headers(user_id=user_id, key_id=key_id, expire_ts=expire_ts,
+        content_disposition=content_disposition, usage=usage)
 
 
 @asynccontextmanager
@@ -61,6 +52,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(portal_router)
+app.include_router(web_subscription_router)
 
 
 @app.middleware("http")
@@ -134,7 +126,7 @@ async def global_exception_handler(request: Request, exc: Exception):
         "event=unhandled_exception request_id=%s method=%s path=%s",
         req_id,
         request.method,
-        request.url.path,
+        getattr(request.scope.get("route"), "path", "unmatched"),
     )
     detail = str(exc) if os.getenv("DEBUG", "").lower() in {"1", "true", "yes"} else "internal server error"
     return JSONResponse(
@@ -200,6 +192,7 @@ async def clean_subscription(token: str, request: Request):
         user_id=user_id,
     )
     key = await get_key_id(request.state.session, key_id)
+    usage = await get_subscription_usage(key, user_id, request.state.session)
     return PlainTextResponse(
         payload,
         media_type="text/plain; charset=utf-8",
@@ -207,6 +200,7 @@ async def clean_subscription(token: str, request: Request):
             user_id=user_id,
             key_id=key_id,
             expire_ts=getattr(key, "subscription", 0),
+            usage=usage,
             content_disposition=f'inline; filename="vpnhub-sub-{user_id}-{key_id}.txt"',
         ),
     )
@@ -226,6 +220,7 @@ async def clash_subscription(token: str, request: Request):
     if not yaml_content:
         raise HTTPException(status_code=404, detail="no_parseable_proxies")
     key = await get_key_id(request.state.session, key_id)
+    usage = await get_subscription_usage(key, user_id, request.state.session)
     return PlainTextResponse(
         yaml_content,
         media_type="text/yaml; charset=utf-8",
@@ -233,6 +228,7 @@ async def clash_subscription(token: str, request: Request):
             user_id=user_id,
             key_id=key_id,
             expire_ts=getattr(key, "subscription", 0),
+            usage=usage,
             content_disposition=f'attachment; filename="vpnhub-{user_id}.yaml"',
         ),
     )
@@ -252,6 +248,7 @@ async def singbox_subscription(token: str, request: Request):
     if not json_content:
         raise HTTPException(status_code=404, detail="no_parseable_proxies")
     key = await get_key_id(request.state.session, key_id)
+    usage = await get_subscription_usage(key, user_id, request.state.session)
     return PlainTextResponse(
         json_content,
         media_type="application/json; charset=utf-8",
@@ -259,6 +256,7 @@ async def singbox_subscription(token: str, request: Request):
             user_id=user_id,
             key_id=key_id,
             expire_ts=getattr(key, "subscription", 0),
+            usage=usage,
             content_disposition=f'attachment; filename="vpnhub-{user_id}.json"',
         ),
     )

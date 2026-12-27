@@ -126,6 +126,11 @@ async def get_clean_marzban_links(
         or int(getattr(key, "user_tgid", 0) or 0) != int(user_id)
     ):
         return []
+    from bot.services.shared_subscriptions import group_for_key
+    group = await group_for_key(session, key.id)
+    if group:
+        from bot.portal.services import telegram_panel_access
+        return await telegram_panel_access(session, group.account_id, key.id)
     server_manager = ServerManager(key.server_table, timeout=10)
     await server_manager.login()
     if not isinstance(server_manager.client, Marzban):
@@ -137,6 +142,8 @@ async def get_clean_marzban_links(
             subscription_timestamp=key.subscription,
             limit_gb=getattr(key, "paid_quota_gb", None),
         )
+        from bot.services.monthly_traffic_service import sync_key_policy
+        await sync_key_policy(session, key.id, required=False)
         links = (
             [subscription_link]
             if isinstance(subscription_link, str) and subscription_link.strip()
@@ -146,7 +153,7 @@ async def get_clean_marzban_links(
             await server_manager.get_fallback_keys(
                 name=user_id,
                 name_key=location_name,
-                key_id=key.id,
+                key_id=key_id,
             )
         )
         return list(dict.fromkeys(link for link in links if link and link.strip()))
@@ -206,6 +213,16 @@ async def get_user_subscription_link(
     key = await get_key_id(session, key_id)
     if key is None or key.server is None:
         return None
+    if int(key.user_tgid) != int(user_id):
+        return None
+    from bot.services.shared_subscriptions import group_for_key
+    group = await group_for_key(session, key.id)
+    if group:
+        from sqlalchemy import select
+        from bot.portal.models import WebSubscription
+        from bot.portal.subscriptions import subscription_url
+        sub = await session.scalar(select(WebSubscription).where(WebSubscription.account_id == group.account_id))
+        return subscription_url(sub)
     try:
         clean_subscription_url = build_clean_subscription_url(user_id=user_id, key_id=key_id)
         if clean_subscription_url:

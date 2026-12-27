@@ -2523,10 +2523,13 @@ msgid "portal_account_title"
 msgstr "Your linked account"
 
 msgid "portal_subscription"
-msgstr "Website subscription: until {date}, {quota} GB for the subscription term."
+msgstr "Website subscription: until {date}, traffic: {quota}. Paid allowances renew monthly."
 
 msgid "portal_profiles"
 msgstr "Get VPN profiles"
+
+msgid "portal_shared_subscription"
+msgstr "Shared subscription: until {date}, traffic: {quota} per month. All preserved keys use one allowance. Renew on the website or in the bot."
 
 msgid "portal_pending"
 msgstr "Your connection is being prepared. Open the website and choose Retry setup."
@@ -2566,3 +2569,12 @@ msgstr "Link this Telegram to the website account {email}?\nOnly confirm your ow
 
 msgid "portal_link_cancelled"
 msgstr "Linking cancelled. Your subscriptions have not changed."
+
+msgid "monthly_quota_label"
+msgstr "{quota} GB/month"
+
+msgid "unlimited_traffic_label"
+msgstr "Unlimited"
+
+msgid "traffic_gb_unit"
+msgstr "GB"
