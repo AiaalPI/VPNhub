@@ -56,4 +56,6 @@ if [[ -f /etc/vpnhub/portal-ingress.enabled ]]; then
     done
     "$ready" || { echo 'Bot is not ready; ingress left unchanged'; exit 1; }
     bash scripts/deploy_portal_ingress.sh
+else
+    bash scripts/deploy_ops_reports.sh
 fi

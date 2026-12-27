@@ -1,0 +1,18 @@
+[Unit]
+Description=VPNHub local aggregate health sample
+ConditionPathExists=/etc/vpnhub/ops-reports.enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/vpnhub/bot/ops_host.py
+StateDirectory=vpnhub-ops
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX

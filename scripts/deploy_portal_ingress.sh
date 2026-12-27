@@ -98,3 +98,7 @@ install -m 644 configs/subscriptions/vpnhub-subscriptions-renew.service /etc/sys
 install -m 644 configs/subscriptions/vpnhub-subscriptions-renew.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now vpnhub-subscriptions-renew.timer
+
+# The installed deploy wrapper may predate the fast-forward in this release.
+# Its last step on portal hosts is always this newly fetched script.
+bash scripts/deploy_ops_reports.sh
