@@ -17,3 +17,7 @@ ops_compose() {
 ops_compose build ops-reporter
 ops_compose run --rm --no-deps ops-reporter python -m ops_reporter --validate
 ops_compose up -d --no-deps --wait --wait-timeout 160 ops-reporter
+
+if [[ -f /etc/vpnhub/kuma-node.json ]]; then
+    bash scripts/install_kuma_node.sh hel1
+fi

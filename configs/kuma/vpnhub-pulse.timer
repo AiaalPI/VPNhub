@@ -1,0 +1,10 @@
+[Unit]
+Description=Send independent health signals every minute
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

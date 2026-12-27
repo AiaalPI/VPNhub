@@ -1,0 +1,16 @@
+[Unit]
+Description=VPNHub independent monitoring signals
+After=network-online.target
+ConditionPathExists=/etc/vpnhub/kuma-node.json
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vpnhub
+ExecStart=/usr/bin/python3 -IB /opt/vpnhub/configs/kuma/pulse.py
+TimeoutStartSec=40s
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+UMask=0077

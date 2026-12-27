@@ -1,0 +1,26 @@
+{
+    # Never redirect an accidental cleartext heartbeat containing a secret.
+    auto_https disable_redirects
+    admin off
+    log {
+        exclude http.log.error
+    }
+}
+
+{$PUSH_SITE} {
+    @signal {
+        method POST
+        path_regexp signal ^/api/push/([0-9a-f]{32})$
+    }
+    handle @signal {
+        # Only a positive pulse. Discard arbitrary message/status parameters.
+        rewrite * /api/push/{re.signal.1}?status=up
+        reverse_proxy kuma:3001 {
+            header_up -Authorization
+            header_up -Cookie
+        }
+    }
+    handle {
+        respond 404
+    }
+}
