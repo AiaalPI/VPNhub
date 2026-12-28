@@ -1,0 +1,11 @@
+[Unit]
+Description=VPNHub RU1 vpn schedule
+
+[Timer]
+Unit=vpnhub-ru1@vpn.service
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=2s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

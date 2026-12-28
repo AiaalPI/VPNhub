@@ -1,0 +1,22 @@
+[Unit]
+Description=VPNHub RU1 %i measurement
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=check.json:/etc/vpnhub/ru1/%i.json
+ExecStart=/usr/bin/python3 -IB /opt/vpnhub/configs/ru1/probe.py %i
+TimeoutStartSec=65
+TimeoutStopSec=5
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+MemoryMax=256M
+UMask=0077

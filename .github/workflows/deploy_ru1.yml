@@ -1,0 +1,39 @@
+name: Deploy Moscow VPN probe
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ru1-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    environment: ru1-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deploy reviewed files on the dedicated host
+        shell: bash
+        env:
+          KEY: ${{ secrets.RU1_SSH_KEY }}
+          HOST: ${{ vars.RU1_HOST }}
+          KNOWN_HOST: ${{ vars.RU1_KNOWN_HOST }}
+        run: |
+          set -euo pipefail
+          [[ -n "$KEY" && -n "$KNOWN_HOST" && "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]]
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$KEY" > "$dir/key"
+          printf '%s\n' "$KNOWN_HOST" > "$dir/known_hosts"
+          tar -cf - deploy.sh scripts/deploy_ru1.sh configs/ru1 |
+            ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+              -o ConnectTimeout=10 -o IdentitiesOnly=yes -o BatchMode=yes -i "$dir/key" "root@$HOST" \
+              'set -eu; test -f /etc/vpnhub/ru1/vpn.json; test ! -d /etc/vpnhub/kuma; test ! -e /etc/vpnhub/kuma-node.json; test ! -f /opt/vpnhub/bot/.env; test ! -f /etc/vpnhub/bridge.cfg; install -d -m 755 /opt/vpnhub; tar -xf - -C /opt/vpnhub; bash /opt/vpnhub/deploy.sh ru1'
