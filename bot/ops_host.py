@@ -45,6 +45,7 @@ def traffic(path, now):
         return db.execute("""
             SELECT count(DISTINCT email) FROM client_traffics
             WHERE last_online >= ? AND last_online <= ?
+              AND email <> 'ru1-monitor'
         """, ((now - 300) * 1000, now * 1000 + 999)).fetchone()[0]
     finally:
         db.close()

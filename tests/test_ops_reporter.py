@@ -248,7 +248,8 @@ def test_database_observation_is_unique_fresh_and_read_only(tmp_path):
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE client_traffics(email TEXT, last_online INTEGER)")
     db.executemany("INSERT INTO client_traffics VALUES (?,?)",
-                   [("one",999900),("one",999500),("old",699999),("bad",1500000)])
+                   [("one",999900),("one",999500),("old",699999),("bad",1500000),
+                    ("ru1-monitor",999999)])
     db.commit()
     db.close()
     assert h.traffic(path,1000) == 1
