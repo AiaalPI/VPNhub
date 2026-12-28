@@ -40,10 +40,18 @@ const push = {
 };
 
 async function run() {
+    const ru1 = process.argv.includes("--ru1");
     const cfg = JSON.parse(fs.readFileSync(0, "utf8"));
     const smoke = process.argv.includes("--smoke");
     stage = "validate";
     check(cfg.password.length >= 24);
+    if (ru1) {
+        for (const id of ["host", "vpn"]) {
+            check(/^[0-9a-f]{32}$/.test(cfg.ru1[id]));
+            check(!Object.values(cfg.tokens).includes(cfg.ru1[id]));
+        }
+        check(cfg.ru1.host !== cfg.ru1.vpn);
+    }
     check.equal(new Set(Object.values(cfg.tokens)).size, Object.keys(push).length);
     for (const id of Object.keys(push)) check(/^[0-9a-f]{32}$/.test(cfg.tokens[id]));
     if (!smoke) {
@@ -55,7 +63,10 @@ async function run() {
     stage = "wait for loginRequired";
     await new Promise(resolve => socket.once("loginRequired", resolve));
     socket.io.reconnection(false);
-    if (await call("needSetup")) await call("setup", "owner", cfg.password);
+    if (await call("needSetup")) {
+        check(!ru1);
+        await call("setup", "owner", cfg.password);
+    }
     await call("login", { username: "owner", password: cfg.password });
     await call("getMonitorList");
     stage = "inventory";
@@ -64,6 +75,7 @@ async function run() {
     const matches = notifications.filter(n => n.name === name);
     check(matches.length <= 1);
     let channel = matches[0]?.id;
+    if (ru1) check(channel);
     if (!channel) {
         const telegram = { type: "telegram", name, isDefault: false, applyExisting: false,
             telegramChatID: String(cfg.chatId), telegramBotToken: cfg.telegramToken,
@@ -71,7 +83,10 @@ async function run() {
         channel = (await call("addNotification", telegram, null)).id;
     }
     check(channel);
-    const definitions = publicChecks.concat(Object.entries(push).map(([id, title]) =>
+    const definitions = ru1 ? [
+        ["RU1 · Москва · сигнал сервера", {type:"push", interval:180, maxretries:0, pushToken:cfg.ru1.host}],
+        ["RU1 · Москва · VPN до HEL1", {type:"push", interval:660, maxretries:0, pushToken:cfg.ru1.vpn}]
+    ] : publicChecks.concat(Object.entries(push).map(([id, title]) =>
         [title, { type: "push", interval: 240, maxretries: 0, pushToken: cfg.tokens[id] }]));
     let created = 0;
     for (const [label, fields] of definitions) {
@@ -83,6 +98,7 @@ async function run() {
             // Do not overwrite operator changes or silently rotate push URLs.
             const m = old[0];
             check.equal(m.type, fields.type);
+            if (ru1) check(m.interval === fields.interval && m.maxretries === 0 && m.active);
             if (fields.pushToken) check.equal(m.pushToken, fields.pushToken);
             if (fields.url) check.equal(m.url, fields.url);
             check(m.notificationIDList[channel]);

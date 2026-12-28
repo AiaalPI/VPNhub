@@ -26,4 +26,11 @@ else
           db.prepare("SELECT count(*) n FROM monitor").get().n < 13) process.exit(1);'
 fi
 dc up -d --wait --wait-timeout 60 ingress
+# One-time opt-in. The normal credential file and existing checks stay unchanged.
+if [[ -f /etc/vpnhub/kuma/ru1.json && ! -e /etc/vpnhub/kuma/ru1-configured ]]; then
+    [[ "$(stat -c '%u:%a' /etc/vpnhub/kuma/ru1.json)" == 0:600 ]]
+    python3 -IB configs/kuma/merge_ru1.py /etc/vpnhub/kuma |
+        dc exec -T kuma node /app/vpnhub-seed.cjs --ru1
+    touch /etc/vpnhub/kuma/ru1-configured
+fi
 dc ps
