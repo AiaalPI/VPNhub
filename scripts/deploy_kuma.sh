@@ -10,6 +10,7 @@ umask 077
 exec 9>/run/vpnhub-monitor.lock
 flock -n 9
 dc() { docker compose -f configs/kuma/compose.yaml "$@"; }
+source configs/kuma/enroll.sh
 dc config -q
 dc pull
 dc run --rm --no-deps --entrypoint caddy ingress validate --config /etc/caddy/Caddyfile
@@ -17,7 +18,7 @@ dc up -d --wait --wait-timeout 120 kuma
 # After provisioning the owner can rotate the password and enable 2FA.
 # Do not replay setup on updates, or recreate an empty instance after data loss.
 if [[ ! -f /etc/vpnhub/kuma/configured ]]; then
-    dc exec -T kuma node /app/vpnhub-seed.cjs < "$owner"
+    seed_kuma < "$owner"
     touch /etc/vpnhub/kuma/configured
 else
     dc exec -T kuma node -e '
@@ -27,10 +28,8 @@ else
 fi
 dc up -d --wait --wait-timeout 60 ingress
 # One-time opt-in. The normal credential file and existing checks stay unchanged.
-if [[ -f /etc/vpnhub/kuma/ru1.json && ! -e /etc/vpnhub/kuma/ru1-configured ]]; then
+if [[ -f /etc/vpnhub/kuma/ru1.json ]]; then
     [[ "$(stat -c '%u:%a' /etc/vpnhub/kuma/ru1.json)" == 0:600 ]]
-    python3 -IB configs/kuma/merge_ru1.py /etc/vpnhub/kuma |
-        dc exec -T kuma node /app/vpnhub-seed.cjs --ru1
-    touch /etc/vpnhub/kuma/ru1-configured
+    enroll_ru1 /etc/vpnhub/kuma
 fi
 dc ps
